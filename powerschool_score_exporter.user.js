@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PowerSchool Assessment Score Export
 // @namespace    https://github.com/Eric-1029/Powerschool_score_exporter
-// @version      1.2.0
+// @version      1.3.0
 // @description  Extract assignment scores from PowerSchool Details by Assessment pages.
 // @match        https://sishrsb.ednet.ns.ca/guardian/viewbyassessment.html*
 // @run-at       document-idle
