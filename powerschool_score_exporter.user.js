@@ -1,15 +1,16 @@
 // ==UserScript==
 // @name         PowerSchool Assessment Score Export
 // @namespace    https://github.com/Eric-1029/Powerschool_score_exporter
-// @version      1.1.0
+// @version      1.2.0
 // @description  Extract assignment scores from PowerSchool Details by Assessment pages.
 // @match        https://sishrsb.ednet.ns.ca/guardian/viewbyassessment.html*
 // @run-at       document-idle
 // @grant        GM_setClipboard
+// @grant        unsafeWindow
 // @license      MIT
-// ==/UserScript==
 // @updateURL    https://github.com/Eric-1029/Powerschool_score_exporter/raw/refs/heads/main/powerschool_score_exporter.user.js
 // @downloadURL  https://github.com/Eric-1029/Powerschool_score_exporter/raw/refs/heads/main/powerschool_score_exporter.user.js
+// ==/UserScript==
 (function () {
   'use strict';
 
@@ -22,6 +23,10 @@
   const COPY_ID = 'ps-assessment-score-export-copy';
   const TOGGLE_ID = 'ps-assessment-score-export-toggle';
   const MARK_ID = 'ps-assessment-score-export-mark';
+
+  // Tampermonkey runs this script in a sandbox, so page globals such as the page's
+  // jQuery are only reachable through unsafeWindow.
+  const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
   let pluginEnabled = false;
   let ignoreFinalGradeExclusion = false;
@@ -38,16 +43,41 @@
     return Math.round((value + Number.EPSILON) * 100) / 100;
   }
 
-  function round6(value) {
-    return Math.round((value + Number.EPSILON) * 1000000) / 1000000;
-  }
-
   function formatNumber(value) {
     return String(round2(value));
   }
 
   function formatPercent12(value) {
     return Number(value).toFixed(12);
+  }
+
+  function computePercent(numerator, denominator) {
+    if (!Number.isFinite(numerator) || !Number.isFinite(denominator) || denominator <= 0) {
+      return null;
+    }
+
+    return round2((numerator / denominator) * 100);
+  }
+
+  // PowerSchool shows the mark rounded half up to a whole number. Returns the fewest
+  // extra points, all earned at full marks (k / k), that lift that rounded mark by 1.
+  function computeNextMarkNeed(earned, possible) {
+    if (!(possible > 0)) {
+      return null;
+    }
+
+    const currentRounded = Math.round((earned / possible) * 100 + 1e-9);
+    const target = currentRounded + 1;
+
+    if (target > 100) {
+      return { currentRounded, target: null, points: null };
+    }
+
+    const threshold = (target - 0.5) / 100;
+    const exact = Math.max((threshold * possible - earned) / (1 - threshold), 0);
+    const points = Math.ceil(exact * 100 - 1e-9) / 100;
+
+    return { currentRounded, target, points };
   }
 
   function textFromCellData(value) {
@@ -166,7 +196,8 @@
     }
 
     const absent = isStatusVisible(row, 'absent');
-    const countInTotal = (ignoreFinalGradeExclusion || !isExcludedFromFinalGrade(row)) && !absent;
+    const exempt = isStatusVisible(row, 'exempt');
+    const countInTotal = (ignoreFinalGradeExclusion || !isExcludedFromFinalGrade(row)) && !absent && !exempt;
 
     return {
       rowNumber: rowNumber + 1,
@@ -176,6 +207,7 @@
       scoreText: score.raw || normalizeText(scoreCell?.textContent),
       numerator: score.numerator,
       denominator: score.denominator,
+      percent: computePercent(score.numerator, score.denominator),
       comment: textFromCellData(cells[commentIndex]?.textContent),
       countInTotal,
     };
@@ -188,12 +220,61 @@
     return rows.map((row, rowNumber) => extractRowFromElement(row, rowNumber, indexes)).filter(Boolean);
   }
 
+  function getDataTableApi(table) {
+    // The page loads DataTables onto a jQuery instance that it then hands to
+    // `$m` via jQuery.noConflict(), so the global `jQuery` may lack the plugin.
+    const candidates = [pageWindow.$m, pageWindow.jQuery, pageWindow.$, window.jQuery];
+
+    for (const jq of candidates) {
+      try {
+        if (typeof jq === 'function' && jq.fn && jq.fn.dataTable && jq.fn.dataTable.isDataTable(table)) {
+          return jq(table).DataTable();
+        }
+      } catch (error) {
+        // Try the next candidate.
+      }
+    }
+
+    return null;
+  }
+
+  function showAllRows(table) {
+    const api = getDataTableApi(table);
+
+    if (api) {
+      try {
+        if (api.page.len() !== -1) {
+          api.page.len(-1).draw(false);
+        }
+        return;
+      } catch (error) {
+        console.warn('[PowerSchool] Could not set page length via DataTables API:', error);
+      }
+    }
+
+    const select = document.querySelector(`#${table.id}_length select`);
+    const hasAllOption = select && Array.from(select.options).some((option) => option.value === '-1');
+
+    if (hasAllOption && select.value !== '-1') {
+      select.value = '-1';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  }
+
+  function getTableTotalRows(table) {
+    // "Showing 1 to 25 of 40" (the first "of N" is the count after any search filter).
+    const info = document.getElementById(`${table.id}_info`);
+    const match = normalizeText(info?.textContent).replace(/,/g, '').match(/\bof (\d+)/i);
+    return match ? Number(match[1]) : null;
+  }
+
   function extractRowsFromDataTable(table) {
-    if (!window.jQuery || !window.jQuery.fn || !window.jQuery.fn.dataTable || !window.jQuery.fn.dataTable.isDataTable(table)) {
+    const api = getDataTableApi(table);
+
+    if (!api) {
       return null;
     }
 
-    const api = window.jQuery(table).DataTable();
     const nodes = api.rows({ search: 'applied' }).nodes().toArray();
     const indexes = getHeaderIndexes(table);
 
@@ -206,6 +287,8 @@
     if (!table) {
       return [];
     }
+
+    showAllRows(table);
 
     const fromDataTable = extractRowsFromDataTable(table);
     if (fromDataTable && fromDataTable.length) {
@@ -232,7 +315,9 @@
       unscoredRows,
       earned: round2(earned),
       possible: round2(possible),
-      percent: percent == null ? null : round6(percent),
+      earnedExact: earned,
+      possibleExact: possible,
+      percent,
     };
   }
 
@@ -248,14 +333,14 @@
 
     if (summary.countedScoredRows.length) {
       lines.push(`Total earned / possible: ${formatNumber(summary.earned)} / ${formatNumber(summary.possible)}`);
-      lines.push(summary.possible > 0 ? `Overall percentage: ${formatPercent12((summary.earned / summary.possible) * 100)}%` : 'Overall percentage: n/a');
+      lines.push(summary.percent != null ? `Overall percentage: ${formatPercent12(summary.percent)}%` : 'Overall percentage: n/a');
     } else {
       lines.push('Total earned / possible: n/a');
       lines.push('Overall percentage: n/a');
     }
 
     lines.push('');
-    lines.push(['#', 'Due Date', 'Category', 'Assessment', 'Score', 'Numerator', 'Denominator'].join('\t'));
+    lines.push(['#', 'Due Date', 'Category', 'Assessment', 'Score', 'Numerator', 'Denominator', 'Percent'].join('\t'));
 
     for (const row of summary.rows) {
       lines.push(
@@ -267,6 +352,7 @@
           row.scoreText,
           row.numerator ?? '',
           row.denominator ?? '',
+          row.percent == null ? '' : formatNumber(row.percent),
         ]
           .map(escapeTsv)
           .join('\t')
@@ -295,8 +381,11 @@
         overflow-wrap: anywhere;
       }
 
-      #${MARK_ID} strong {
-        display: block;
+      #${MARK_ID} .ps-assessment-score-export-mark-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        column-gap: 12px;
       }
 
       #${PANEL_ID} .ps-assessment-score-export-actions {
@@ -442,18 +531,32 @@
     const summary = summarize(rows);
     latestReport = buildReport(summary);
 
-    const percent = summary.countedScoredRows.length && summary.possible > 0
-      ? `${formatPercent12((summary.earned / summary.possible) * 100)}%`
-      : 'n/a';
+    const percent = summary.percent != null ? `${formatPercent12(summary.percent)}%` : 'n/a';
+    const nextMark = summary.countedScoredRows.length ? computeNextMarkNeed(summary.earnedExact, summary.possibleExact) : null;
+    let nextMarkText = '';
+    if (nextMark && nextMark.target == null) {
+      nextMarkText = `Rounds to ${nextMark.currentRounded} (already the maximum)`;
+    } else if (nextMark) {
+      nextMarkText = `Rounds to ${nextMark.currentRounded} | To reach ${nextMark.target}: at least ${formatNumber(nextMark.points)} more points at full marks`;
+    }
     mark.innerHTML = `
-      <strong>Calculated Mark: ${percent}</strong>
+      <div class="ps-assessment-score-export-mark-head">
+        <strong>Calculated Mark: ${percent}</strong>
+        <span>${nextMarkText}</span>
+      </div>
       <div>Earned / Possible: ${formatNumber(summary.earned)} / ${formatNumber(summary.possible)}</div>
       <div>Counted: ${summary.countedRows.length} | Excluded: ${summary.excludedRows.length} | Unscored: ${summary.unscoredRows.length}</div>
       <div>Final-grade exclusions: ${ignoreFinalGradeExclusion ? 'ignored' : 'respected'}</div>
     `;
 
+    const table = getTable();
+    const tableTotal = table ? getTableTotalRows(table) : null;
+    const missingWarning = tableTotal != null && rows.length < tableTotal
+      ? ` | WARNING: only ${rows.length} of ${tableTotal} rows were read; set Display to All and click Refresh.`
+      : '';
+
     setStatus(
-      `Total: ${summary.rows.length} | Counted: ${summary.countedRows.length} | Excluded: ${summary.excludedRows.length} | Unscored counted: ${summary.unscoredRows.length}`
+      `Total: ${summary.rows.length} | Counted: ${summary.countedRows.length} | Excluded: ${summary.excludedRows.length} | Unscored counted: ${summary.unscoredRows.length}${missingWarning}`
     );
     setOutput(latestReport);
 
