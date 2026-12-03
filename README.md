@@ -11,7 +11,7 @@ A Tampermonkey userscript that extracts assignment scores from the PowerSchool *
 - Shows a detailed calculated mark below the original mark and embeds export controls above **Assessment and Evaluation Plan**, using the page's native styles
 - Calculates the mark the way PowerSchool does: each category's percentage is its earned / possible points, and categories are combined using the weights in the teacher's **Assessment and Evaluation Plan** (for example `Geometry: 30%`), rescaled over the categories that have marked work
 - Checks the result against the **In-Progress Mark** PowerSchool shows and warns when the rounded mark does not match
-- Shows, beside **Calculated Mark**, the rounded mark and the fewest extra points, all scored at full marks, needed to raise it by 1 (per category when the mark is weighted)
+- Shows the rounded mark and the fewest extra points, all scored at full marks, needed to raise it by 1 (per category when the mark is weighted)
 - Counts every assessment: automatically shows **All** records per page and ignores the Search box and column filters
 - Leaves out exempt ("Student is exempt from this assessment"), absent, and unscored assessments
 - Toggles whether assessments marked "Assessment is not included in final grade" count in totals
@@ -38,17 +38,21 @@ https://github.com/Eric-1029/Powerschool_score_exporter/raw/refs/heads/main/powe
 ## Usage
 
 1. Open the supported PowerSchool assessment page.
-2. Click **Enable Plugin** beside **In-Progress Mark**. The calculated mark appears below the original mark; the export section appears above **Assessment and Evaluation Plan**.
-3. Check the **Method** line under the mark. `PowerSchool shows NN: matches` means the calculation reproduces PowerSchool's mark.
-4. If it shows a warning, review the **Category weights** table in the export section:
-   - Weights are read from lines such as `Linear Programming: 20%` or `Module 1: Components and Concepts (45%)` in the Evaluation Plan and matched to categories by name.
+2. Click **Enable Plugin** beside **In-Progress Mark**.
+3. Under PowerSchool's mark you get a short summary: the calculated mark, whether it matches PowerSchool, and the points needed for the next whole mark. Hover over the mark for full precision.
+4. The **Assessment Score Export** section above **Assessment and Evaluation Plan** has the details:
+   - A summary row: calculated mark, PowerSchool's mark, points needed for the next mark, and how many assessments count.
+   - **Refresh** and **Copy report**.
+   - **Method**: **Auto**, **Category weights**, or **Total points**. **Auto** uses category weights unless only total points reproduces PowerSchool's mark.
+   - **Count assessments excluded from the final grade**: includes assessments marked "Assessment is not included in final grade". The mark will then differ from PowerSchool's on purpose.
+   - The category table: weight, points, percentage, and points needed in each category to reach the next mark.
+   - **Text / TSV report**, collapsed by default.
+5. If the mark does not match PowerSchool, check the category weights:
+   - Weights are read from lines such as `Linear Programming: 20%` or `Module 1: Components and Concepts (45%)` in the Evaluation Plan and matched to categories by name. The tag next to each weight says where it came from (`plan`, `equal`, or `custom`).
    - If a category with marked work has no matching plan line, every category gets an equal weight.
    - Edit a weight to override it. Edited weights are saved in the browser for that course; **Reset weights** goes back to the plan.
-5. **Method** cycles between **Auto**, **Category weights**, and **Total points**. **Auto** uses category weights unless only total points reproduces PowerSchool's mark.
-6. Optionally click **Ignore final-grade exclusion: Off** to include assessments marked "Assessment is not included in final grade". The mark will then differ from PowerSchool's on purpose.
-7. Click **Refresh** after the page changes, and **Copy** to copy the report into Google Sheets, Excel, or another spreadsheet app.
 
-Click **Disable Plugin** to hide the calculated mark and export section.
+Click **Disable Plugin** to hide the calculated mark and export section. The layout adapts to narrow screens; the category table scrolls sideways when it does not fit.
 
 ### What counts
 
@@ -56,7 +60,7 @@ Click **Disable Plugin** to hide the calculated mark and export section.
 |---|---|
 | Has a numeric score such as `9.5/10` | Yes |
 | Exempt or Absent flag | No |
-| "Assessment is not included in final grade" | No, unless **Ignore final-grade exclusion** is On |
+| "Assessment is not included in final grade" | No, unless **Count assessments excluded from the final grade** is checked |
 | No numeric score (for example `mark not entered`, or only a Collected flag) | No |
 
 ## Output

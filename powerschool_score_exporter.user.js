@@ -24,16 +24,12 @@
   const COPY_ID = 'ps-assessment-score-export-copy';
   const RESET_WEIGHTS_ID = 'ps-assessment-score-export-reset-weights';
   const WEIGHTS_ID = 'ps-assessment-score-export-weights';
+  const STATS_ID = 'ps-assessment-score-export-stats';
+  const REACH_HEAD_ID = 'ps-assessment-score-export-reach-head';
   const TOGGLE_ID = 'ps-assessment-score-export-toggle';
   const MARK_ID = 'ps-assessment-score-export-mark';
   const WEIGHTS_STORAGE_PREFIX = 'ps-assessment-score-export:weights:';
 
-  const METHODS = ['auto', 'weighted', 'points'];
-  const METHOD_LABELS = {
-    auto: 'Auto',
-    weighted: 'Category weights',
-    points: 'Total points',
-  };
   const WEIGHT_SOURCE_LABELS = {
     plan: 'Evaluation Plan',
     equal: 'Equal (no plan match)',
@@ -52,16 +48,6 @@
 
   function normalizeText(value) {
     return String(value ?? '').replace(/\s+/g, ' ').trim();
-  }
-
-  function escapeHtml(value) {
-    return String(value ?? '').replace(/[&<>"']/g, (char) => ({
-      '&': '&amp;',
-      '<': '&lt;',
-      '>': '&gt;',
-      '"': '&quot;',
-      "'": '&#39;',
-    })[char]);
   }
 
   function round2(value) {
@@ -532,43 +518,35 @@
     return `Category weights (${sourceText || 'none'})`;
   }
 
-  function describeNextMark(nextMark) {
-    if (!nextMark) {
-      return '';
-    }
-
-    if (nextMark.target == null) {
-      return `Rounds to ${nextMark.currentRounded} (already the maximum)`;
-    }
-
-    // A category already at (or near) 100% cannot lift the mark; only list the ones that can.
-    const reachable = nextMark.options.filter((option) => option.points != null);
-    if (!reachable.length) {
-      return `Rounds to ${nextMark.currentRounded} | ${nextMark.target} is not reachable with more full-mark work`;
-    }
-
-    const options = reachable.map((option) => {
-      const amount = `+${formatNumber(option.points)} pts`;
-      return option.name == null ? amount : `${amount} in ${option.name}`;
-    });
-
-    return `Rounds to ${nextMark.currentRounded} | To reach ${nextMark.target} at full marks: ${options.join(' or ')}`;
-  }
-
-  function describePowerSchoolCheck(summary) {
+  // How the calculated mark compares with the In-Progress Mark PowerSchool shows.
+  function getMarkCheck(summary) {
     if (powerSchoolMark == null || summary.mark == null) {
-      return '';
+      return null;
     }
 
     if (roundMark(summary.mark) === powerSchoolMark) {
-      return `PowerSchool shows ${powerSchoolMark}: matches`;
+      return { state: 'ok', cell: 'Matches PowerSchool', panel: 'Matches the calculation' };
     }
 
     if (ignoreFinalGradeExclusion) {
-      return `PowerSchool shows ${powerSchoolMark} (differs because final-grade exclusions are ignored)`;
+      return {
+        state: 'info',
+        cell: `PowerSchool shows ${powerSchoolMark}`,
+        panel: 'Differs because excluded assessments are counted',
+      };
     }
 
-    return `WARNING: PowerSchool shows ${powerSchoolMark}; check the category weights or the calculation method`;
+    return {
+      state: 'warn',
+      cell: `PowerSchool shows ${powerSchoolMark}`,
+      panel: 'Does not match; check the weights or method',
+    };
+  }
+
+  // The cheapest way to reach the next whole mark, or null when there is none.
+  function getBestOption(nextMark) {
+    const reachable = (nextMark?.options || []).filter((option) => option.points != null);
+    return reachable.sort((a, b) => a.points - b.points)[0] || null;
   }
 
   function buildReport(summary) {
@@ -636,60 +614,197 @@
       return;
     }
 
+    // Colours and sizes follow the page: Arial 14px, #444 text, #ccc rules, the
+    // page's own buttons and grid tables. Hierarchy comes from size and ink vs grey.
     const style = document.createElement('style');
     style.id = STYLE_ID;
     style.textContent = `
       #${TOGGLE_ID} {
+        margin-left: 6px;
+        padding: 1px 6px;
+        font-size: 12px;
         vertical-align: middle;
       }
 
+      #${MARK_ID}, #${PANEL_ID} {
+        --pse-ink: #222;
+        --pse-muted: #767676;
+        --pse-line: #ccc;
+        --pse-warn: #a94400;
+        font-variant-numeric: tabular-nums;
+      }
+
       #${MARK_ID} {
-        margin: 6px 0 4px;
+        margin-top: 6px;
         padding-top: 6px;
-        border-top: 1px solid #ccc;
+        border-top: 1px solid var(--pse-line);
+        line-height: 1.35;
         overflow-wrap: anywhere;
       }
 
-      #${MARK_ID} .ps-assessment-score-export-mark-head {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: baseline;
-        column-gap: 12px;
+      #${MARK_ID} .pse-big {
+        margin-right: 6px;
+        font-size: 20px;
+        font-weight: 700;
+        color: var(--pse-ink);
       }
 
-      #${PANEL_ID} .ps-assessment-score-export-actions {
+      #${MARK_ID} .pse-line {
+        margin-top: 2px;
+        font-size: 12px;
+        color: var(--pse-muted);
+      }
+
+      #${MARK_ID} .pse-line strong {
+        font-size: 13px;
+        color: var(--pse-ink);
+      }
+
+      #${MARK_ID} .pse-muted, #${PANEL_ID} .pse-muted {
+        font-size: 12px;
+        color: var(--pse-muted);
+      }
+
+      #${PANEL_ID} .pse-body {
+        padding: 4px 10px 10px;
+      }
+
+      #${PANEL_ID} .pse-stats {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+        gap: 12px 16px;
+        margin: 6px 0 12px;
+      }
+
+      #${PANEL_ID} .pse-stat-label, #${PANEL_ID} .pse-stat-note {
+        font-size: 12px;
+        line-height: 1.4;
+        color: var(--pse-muted);
+      }
+
+      #${PANEL_ID} .pse-stat-value {
+        font-size: 22px;
+        font-weight: 700;
+        line-height: 1.25;
+        color: var(--pse-ink);
+      }
+
+      #${PANEL_ID} .pse-toolbar {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 8px;
-        margin: 0 10px 10px;
+        gap: 8px 16px;
+        padding: 8px 0;
+        border-top: 1px solid var(--pse-line);
+        border-bottom: 1px solid var(--pse-line);
       }
 
-      #${PANEL_ID} .ps-assessment-score-export-actions button {
+      #${PANEL_ID} .pse-toolbar button {
         margin: 0;
       }
 
-      #${STATUS_ID}, #${PANEL_ID} label {
-        display: block;
-        margin: 0 10px 10px;
-      }
-
-      #${WEIGHTS_ID} {
+      #${PANEL_ID} .pse-toolbar label.pse-field {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
         width: auto;
-        margin: 0 10px 10px;
+        margin: 0;
+        padding: 0;
+        font-size: 13px;
+        font-weight: 400;
       }
 
-      #${WEIGHTS_ID} input {
-        width: 5em;
+      #${PANEL_ID} .pse-field input {
+        margin: 0;
+      }
+
+      #${PANEL_ID} .pse-status {
+        margin: 8px 0;
+        font-size: 12px;
+        color: var(--pse-muted);
+      }
+
+      #${PANEL_ID} .pse-table-wrap {
+        overflow-x: auto;
+      }
+
+      #${PANEL_ID} table.pse-weights {
+        width: auto;
+        margin: 0;
+      }
+
+      #${PANEL_ID} .pse-weights th {
+        text-align: left;
+      }
+
+      #${PANEL_ID} .pse-weights th, #${PANEL_ID} .pse-weights td {
+        white-space: nowrap;
+      }
+
+      #${PANEL_ID} .pse-weights th:first-child, #${PANEL_ID} .pse-weights td:first-child {
+        min-width: 8em;
+        white-space: normal;
+      }
+
+      #${PANEL_ID} .pse-weights th.pse-num, #${PANEL_ID} .pse-weights td.pse-num {
+        text-align: right;
+      }
+
+      #${PANEL_ID} .pse-weights input {
+        width: 4.5em;
+      }
+
+      #${PANEL_ID} .pse-weights tr.pse-inactive td {
+        color: var(--pse-muted);
+      }
+
+      #${PANEL_ID} .pse-weights tfoot td {
+        font-weight: 700;
+        color: var(--pse-ink);
+      }
+
+      #${PANEL_ID} .pse-tag {
+        margin-left: 6px;
+        font-size: 12px;
+        color: var(--pse-muted);
+      }
+
+      #${PANEL_ID} .pse-note {
+        margin: 6px 0 10px;
+        font-size: 12px;
+        color: var(--pse-muted);
+      }
+
+      #${PANEL_ID} button.pse-link {
+        margin: 0;
+        padding: 0;
+        border: 0;
+        background: none;
+        color: #0066a5;
+        font: inherit;
+        text-decoration: underline;
+        cursor: pointer;
+      }
+
+      #${PANEL_ID} details summary {
+        font-size: 13px;
+        color: var(--pse-ink);
+        cursor: pointer;
       }
 
       #${OUTPUT_ID} {
         display: block;
-        width: calc(100% - 20px);
-        margin: 0 10px 10px;
+        width: 100%;
+        margin-top: 6px;
         box-sizing: border-box;
         resize: vertical;
         font-family: monospace;
+        font-size: 12px;
+      }
+
+      /* Last, so warnings win over the grey text styles above. */
+      #${MARK_ID} .pse-warn, #${PANEL_ID} .pse-warn {
+        color: var(--pse-warn);
       }
 
       #${PANEL_ID}[hidden], #${MARK_ID}[hidden] {
@@ -702,6 +817,26 @@
   function readPowerSchoolMark(markCell) {
     const match = normalizeText(markCell.textContent).match(/\d+(?:\.\d+)?/);
     return match ? roundMark(Number(match[0])) : null;
+  }
+
+  // Small DOM builder: page data only ever goes in as text, never as HTML.
+  function el(tag, props, ...children) {
+    const node = document.createElement(tag);
+
+    for (const [key, value] of Object.entries(props || {})) {
+      if (value == null) {
+        continue;
+      }
+
+      if (key === 'className') {
+        node.className = value;
+      } else {
+        node.setAttribute(key, value);
+      }
+    }
+
+    node.append(...children.filter((child) => child != null));
+    return node;
   }
 
   function ensureUi() {
@@ -734,48 +869,65 @@
     panel.hidden = true;
     panel.innerHTML = `
       <h2>Assessment Score Export</h2>
-      <div class="ps-assessment-score-export-actions">
-        <button id="${REFRESH_ID}" type="button">Refresh</button>
-        <button id="${METHOD_ID}" type="button" title="Auto uses category weights unless total points matches the PowerSchool mark instead.">Method: Auto</button>
-        <button id="${IGNORE_EXCLUSION_ID}" type="button" aria-pressed="false" title="Include assessments marked 'Assessment is not included in final grade' in totals.">Ignore final-grade exclusion: Off</button>
-        <button id="${COPY_ID}" type="button">Copy</button>
+      <div class="pse-body">
+        <div id="${STATS_ID}" class="pse-stats"></div>
+        <div class="pse-toolbar">
+          <button id="${REFRESH_ID}" type="button">Refresh</button>
+          <button id="${COPY_ID}" type="button">Copy report</button>
+          <label class="pse-field">Method
+            <select id="${METHOD_ID}">
+              <option value="auto">Auto</option>
+              <option value="weighted">Category weights</option>
+              <option value="points">Total points</option>
+            </select>
+          </label>
+          <label class="pse-field" title="Assessments marked 'Assessment is not included in final grade'. PowerSchool does not count them.">
+            <input id="${IGNORE_EXCLUSION_ID}" type="checkbox">
+            Count assessments excluded from the final grade
+          </label>
+        </div>
+        <p id="${STATUS_ID}" class="pse-status" role="status"></p>
+        <div class="pse-table-wrap">
+          <table id="${WEIGHTS_ID}" class="grid pse-weights">
+            <thead>
+              <tr>
+                <th scope="col">Category</th>
+                <th scope="col">Weight</th>
+                <th scope="col" class="pse-num">Points</th>
+                <th scope="col" class="pse-num">%</th>
+                <th scope="col" class="pse-num" id="${REACH_HEAD_ID}">To reach next</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+            <tfoot></tfoot>
+          </table>
+        </div>
+        <p class="pse-note">
+          Weights are relative and come from the Assessment and Evaluation Plan. Edits are saved for this course.
+          <button id="${RESET_WEIGHTS_ID}" type="button" class="pse-link">Reset weights</button>
+        </p>
+        <details>
+          <summary>Text / TSV report</summary>
+          <textarea id="${OUTPUT_ID}" rows="12" readonly spellcheck="false" aria-label="Text / TSV report"></textarea>
+        </details>
       </div>
-      <p id="${STATUS_ID}" role="status">Waiting for assessment table...</p>
-      <table id="${WEIGHTS_ID}" class="grid">
-        <caption>Category weights (relative; edit to override, saved for this course)</caption>
-        <thead>
-          <tr><th>Category</th><th>Weight</th><th>Source</th><th>Earned / Possible</th><th>Category %</th></tr>
-        </thead>
-        <tbody></tbody>
-      </table>
-      <div class="ps-assessment-score-export-actions">
-        <button id="${RESET_WEIGHTS_ID}" type="button">Reset weights</button>
-      </div>
-      <label for="${OUTPUT_ID}">Text / TSV report</label>
-      <textarea id="${OUTPUT_ID}" rows="10" readonly spellcheck="false"></textarea>
     `;
 
     const planSection = planHeading.parentElement.classList.contains('box-round') ? planHeading.parentElement : planHeading;
     planSection.before(panel);
 
     panel.querySelector(`#${REFRESH_ID}`).addEventListener('click', () => refreshReport());
-
-    const methodButton = panel.querySelector(`#${METHOD_ID}`);
-    methodButton.addEventListener('click', () => {
-      calcMethod = METHODS[(METHODS.indexOf(calcMethod) + 1) % METHODS.length];
-      methodButton.textContent = `Method: ${METHOD_LABELS[calcMethod]}`;
-      refreshReport();
-    });
-
-    const ignoreExclusionButton = panel.querySelector(`#${IGNORE_EXCLUSION_ID}`);
-    ignoreExclusionButton.addEventListener('click', () => {
-      ignoreFinalGradeExclusion = !ignoreFinalGradeExclusion;
-      ignoreExclusionButton.setAttribute('aria-pressed', String(ignoreFinalGradeExclusion));
-      ignoreExclusionButton.textContent = `Ignore final-grade exclusion: ${ignoreFinalGradeExclusion ? 'On' : 'Off'}`;
-      refreshReport();
-    });
-
     panel.querySelector(`#${COPY_ID}`).addEventListener('click', () => copyCurrentReport());
+
+    panel.querySelector(`#${METHOD_ID}`).addEventListener('change', (event) => {
+      calcMethod = event.target.value;
+      refreshReport();
+    });
+
+    panel.querySelector(`#${IGNORE_EXCLUSION_ID}`).addEventListener('change', (event) => {
+      ignoreFinalGradeExclusion = event.target.checked;
+      refreshReport();
+    });
 
     panel.querySelector(`#${RESET_WEIGHTS_ID}`).addEventListener('click', () => {
       saveCustomWeights(null);
@@ -784,7 +936,7 @@
 
     panel.querySelector(`#${WEIGHTS_ID} tbody`).addEventListener('change', () => {
       const weights = {};
-      panel.querySelectorAll(`#${WEIGHTS_ID} input`).forEach((input) => {
+      panel.querySelectorAll(`#${WEIGHTS_ID} tbody input`).forEach((input) => {
         const value = Number(input.value);
         if (input.value !== '' && Number.isFinite(value) && value >= 0) {
           weights[input.dataset.category] = value;
@@ -816,10 +968,11 @@
     return true;
   }
 
-  function setStatus(text) {
+  function setStatus(text, isWarning = false) {
     const status = document.getElementById(STATUS_ID);
     if (status) {
       status.textContent = text;
+      status.classList.toggle('pse-warn', isWarning);
     }
   }
 
@@ -830,40 +983,164 @@
     }
   }
 
-  function renderWeights(categories) {
-    const tbody = document.querySelector(`#${WEIGHTS_ID} tbody`);
-    if (!tbody) {
+  function formatMarkPercent(value) {
+    return `${Number(value).toFixed(2)}%`;
+  }
+
+  // Compact summary under PowerSchool's own mark: value, check, next step.
+  function renderMark(summary) {
+    const mark = document.getElementById(MARK_ID);
+
+    if (!summary || summary.mark == null) {
+      mark.replaceChildren(el('span', { className: 'pse-muted' }, 'Calculated mark: n/a'));
       return;
     }
 
+    const check = getMarkCheck(summary);
+    const nextMark = summary.nextMark;
+    const best = getBestOption(nextMark);
+    const lines = [
+      el(
+        'div',
+        {},
+        el('span', { className: 'pse-big', title: `Calculated mark: ${formatPercent12(summary.mark)}%` }, formatMarkPercent(summary.mark)),
+        el('span', { className: 'pse-muted' }, `rounds to ${roundMark(summary.mark)}`)
+      ),
+    ];
+
+    if (check) {
+      lines.push(el('div', { className: check.state === 'warn' ? 'pse-line pse-warn' : 'pse-line' }, check.cell));
+    }
+
+    if (nextMark && nextMark.target == null) {
+      lines.push(el('div', { className: 'pse-line' }, 'Already at the maximum'));
+    } else if (best) {
+      lines.push(
+        el(
+          'div',
+          { className: 'pse-line', title: best.name ? `In ${best.name}, all at full marks` : 'All at full marks' },
+          el('strong', {}, `+${formatNumber(best.points)} pts`),
+          ` to reach ${nextMark.target}`
+        )
+      );
+    }
+
+    mark.replaceChildren(...lines);
+  }
+
+  function renderStats(summary) {
+    const stats = document.getElementById(STATS_ID);
+    if (!stats) {
+      return;
+    }
+
+    if (!summary) {
+      stats.replaceChildren();
+      return;
+    }
+
+    const stat = (label, value, note, noteClass) =>
+      el(
+        'div',
+        {},
+        el('div', { className: 'pse-stat-label' }, label),
+        el('div', { className: 'pse-stat-value' }, value),
+        note ? el('div', { className: `pse-stat-note${noteClass ? ` ${noteClass}` : ''}` }, note) : null
+      );
+
+    const check = getMarkCheck(summary);
+    const nextMark = summary.nextMark;
+    const best = getBestOption(nextMark);
+    const methodText = summary.method === 'weighted' ? 'category weights' : 'total points';
+
+    let nextStat;
+    if (!nextMark) {
+      nextStat = stat('Next mark', '\u2014');
+    } else if (nextMark.target == null) {
+      nextStat = stat('Next mark', '\u2014', 'Already at 100');
+    } else if (!best) {
+      nextStat = stat(`To reach ${nextMark.target}`, '\u2014', 'Not reachable with more work');
+    } else {
+      nextStat = stat(`To reach ${nextMark.target}`, `+${formatNumber(best.points)} pts`, best.name ? `in ${best.name}, at full marks` : 'at full marks');
+    }
+
+    stats.replaceChildren(
+      stat(
+        'Calculated mark',
+        summary.mark == null ? 'n/a' : formatMarkPercent(summary.mark),
+        summary.mark == null ? methodText : `Rounds to ${roundMark(summary.mark)} \u00b7 ${methodText}`
+      ),
+      stat('PowerSchool', powerSchoolMark == null ? '\u2014' : String(powerSchoolMark), check ? check.panel : 'Mark not shown', check?.state === 'warn' ? 'pse-warn' : null),
+      nextStat,
+      stat(
+        'Assessments',
+        `${summary.countedRows.length} counted`,
+        `${summary.excludedRows.length} excluded \u00b7 ${summary.unscoredRows.length} unscored`
+      )
+    );
+  }
+
+  function renderWeights(summary) {
+    const table = document.getElementById(WEIGHTS_ID);
+    if (!table) {
+      return;
+    }
+
+    const tbody = table.querySelector('tbody');
+    const tfoot = table.querySelector('tfoot');
+
+    if (!summary) {
+      tbody.replaceChildren();
+      tfoot.replaceChildren();
+      return;
+    }
+
+    const nextMark = summary.nextMark;
+    const reachHead = document.getElementById(REACH_HEAD_ID);
+    reachHead.textContent = nextMark?.target != null ? `To reach ${nextMark.target}` : 'To reach next';
+
+    const optionFor = (name) => nextMark?.options.find((option) => option.name === name);
+    const formatOption = (option) => (option && option.points != null ? `+${formatNumber(option.points)}` : '\u2014');
+    const num = (text) => el('td', { className: 'pse-num' }, text);
+
     tbody.replaceChildren(
-      ...categories.map((category) => {
-        const row = document.createElement('tr');
-        const input = document.createElement('input');
-        input.type = 'number';
-        input.min = '0';
-        input.step = 'any';
-        input.value = formatNumber(category.weight);
-        input.dataset.category = category.name;
-        input.setAttribute('aria-label', `Weight for ${category.name}`);
+      ...summary.categories.map((category) => {
+        const input = el('input', {
+          type: 'number',
+          min: '0',
+          step: 'any',
+          value: formatNumber(category.weight),
+          'data-category': category.name,
+          'aria-label': `Weight for ${category.name}`,
+        });
+        const tag = el(
+          'span',
+          { className: 'pse-tag', title: category.planLabel ? `Evaluation Plan: ${category.planLabel}` : null },
+          category.weightSource
+        );
 
-        const source = WEIGHT_SOURCE_LABELS[category.weightSource] + (category.planLabel ? `: ${category.planLabel}` : '');
-        const cells = [
-          category.name,
-          input,
-          source,
-          `${formatNumber(category.earned)} / ${formatNumber(category.possible)}`,
-          category.percent == null ? 'n/a' : `${formatNumber(category.percent)}%`,
-        ];
-
-        for (const content of cells) {
-          const cell = document.createElement('td');
-          cell.append(content);
-          row.append(cell);
-        }
-
-        return row;
+        return el(
+          'tr',
+          { className: category.percent == null ? 'pse-inactive' : null },
+          el('td', {}, category.name),
+          el('td', {}, input, tag),
+          num(category.possible > 0 ? `${formatNumber(category.earned)} / ${formatNumber(category.possible)}` : '\u2014'),
+          num(category.percent == null ? '\u2014' : `${formatNumber(category.percent)}%`),
+          num(summary.method === 'weighted' ? formatOption(optionFor(category.name)) : '\u2014')
+        );
       })
+    );
+
+    tfoot.replaceChildren(
+      el(
+        'tr',
+        {},
+        el('td', {}, 'Total'),
+        el('td', {}, ''),
+        num(`${formatNumber(summary.earned)} / ${formatNumber(summary.possible)}`),
+        num(summary.mark == null ? '\u2014' : formatMarkPercent(summary.mark)),
+        num(summary.method === 'points' ? formatOption(optionFor(null)) : '')
+      )
     );
   }
 
@@ -874,44 +1151,31 @@
 
     const table = getTable();
     const rows = table ? extractRows(table) : [];
-    const mark = document.getElementById(MARK_ID);
 
     if (!rows.length) {
       latestReport = '';
-      setStatus('No assessment rows found yet.');
       setOutput('');
-      renderWeights([]);
-      mark.textContent = 'Calculated Mark: n/a (no assessment rows found).';
+      renderMark(null);
+      renderStats(null);
+      renderWeights(null);
+      setStatus('No assessment rows found yet.');
       return;
     }
 
     const summary = summarize(rows);
     latestReport = buildReport(summary);
 
-    const percent = summary.mark != null ? `${formatPercent12(summary.mark)}%` : 'n/a';
-    const checkText = describePowerSchoolCheck(summary);
-    mark.innerHTML = `
-      <div class="ps-assessment-score-export-mark-head">
-        <strong>Calculated Mark: ${escapeHtml(percent)}</strong>
-        <span>${escapeHtml(describeNextMark(summary.nextMark))}</span>
-      </div>
-      <div>Method: ${escapeHtml(describeMethod(summary))}${checkText ? ` | ${escapeHtml(checkText)}` : ''}</div>
-      <div>Earned / Possible: ${formatNumber(summary.earned)} / ${formatNumber(summary.possible)}</div>
-      <div>Counted: ${summary.countedRows.length} | Excluded: ${summary.excludedRows.length} | Unscored: ${summary.unscoredRows.length}</div>
-      <div>Final-grade exclusions: ${ignoreFinalGradeExclusion ? 'ignored' : 'respected'}</div>
-    `;
-
-    renderWeights(summary.categories);
+    renderMark(summary);
+    renderStats(summary);
+    renderWeights(summary);
+    setOutput(latestReport);
 
     const tableTotal = getTableTotalRows(table);
-    const missingWarning = tableTotal != null && rows.length < tableTotal
-      ? ` | WARNING: only ${rows.length} of ${tableTotal} rows were read; clear the Search box, set Display to All and click Refresh.`
-      : '';
-
-    setStatus(
-      `Total: ${summary.rows.length} | Counted: ${summary.countedRows.length} | Excluded: ${summary.excludedRows.length} | Unscored: ${summary.unscoredRows.length}${missingWarning}`
-    );
-    setOutput(latestReport);
+    if (tableTotal != null && rows.length < tableTotal) {
+      setStatus(`Only ${rows.length} of ${tableTotal} assessments were read. Clear the Search box, set Display to All and click Refresh.`, true);
+    } else {
+      setStatus(`${rows.length} assessments read. Hover over the mark for full precision.`);
+    }
 
     console.log('[PowerSchool] Assessment export summary:', summary);
   }
